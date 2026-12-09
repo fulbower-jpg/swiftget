@@ -87,8 +87,12 @@ namespace SwiftGet
             string st;
             switch (item.Status)
             {
-                case DownloadStatus.Connecting: st = "Connecting..."; break;
-                case DownloadStatus.Downloading: st = "Receiving data..."; break;
+                case DownloadStatus.Connecting:
+                    st = !string.IsNullOrEmpty(item.StatusDetail) ? item.StatusDetail : "Connecting...";
+                    break;
+                case DownloadStatus.Downloading:
+                    st = item.IsTorrent ? "Downloading torrent..." : "Receiving data...";
+                    break;
                 case DownloadStatus.Queued: st = "Waiting in queue"; break;
                 case DownloadStatus.Complete: st = "Complete"; break;
                 case DownloadStatus.Error: st = "Error: " + item.Error; break;
@@ -99,8 +103,11 @@ namespace SwiftGet
             lDone.Text = Fmt.Size(done) + (total > 0 ? "  (" + pct.ToString("0.0") + "%)" : "");
             lRate.Text = item.IsActive ? Fmt.Speed(item.Speed) : "";
             lLeft.Text = item.IsActive && item.Speed > 1 && total > 0 ? Fmt.Time((total - done) / item.Speed) : "";
-            lResume.Text = !item.Probed ? "..." : (item.SupportsRange ? "Yes" : "No");
-            lConn.Text = item.SupportsRange && item.IsActive ? item.CopySegments().FindAll(s => s.Remaining > 0).Count + " active segments" : "";
+            lResume.Text = !item.Probed ? "..." : (item.IsTorrent ? "Yes (BitTorrent)" : (item.SupportsRange ? "Yes" : "No"));
+            if (item.IsTorrent && item.IsActive)
+                lConn.Text = !string.IsNullOrEmpty(item.StatusDetail) ? item.StatusDetail : (item.ConnectedPeers + " peers");
+            else
+                lConn.Text = item.SupportsRange && item.IsActive ? item.CopySegments().FindAll(s => s.Remaining > 0).Count + " active segments" : "";
             bar.Value = (int)Math.Max(0, Math.Min(1000, pct * 10));
             map.Invalidate();
             Text = (total > 0 ? pct.ToString("0") + "%  " : "") + item.FileName;

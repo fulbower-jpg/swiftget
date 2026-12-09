@@ -17,7 +17,7 @@ namespace SwiftGet
     public class MainForm : Form
     {
         static readonly Regex LinkRegex = new Regex(
-            @"^https?://\S+\.(zip|rar|7z|gz|tgz|tar|bz2|xz|iso|exe|msi|apk|dmg|jar|pdf|docx?|xlsx?|pptx?|epub|mp3|flac|wav|m4a|mp4|mkv|avi|mov|wmv|webm|img|bin)(\?\S*)?$",
+            @"^(magnet:\?xt=urn:btih:[A-Za-z0-9]+[^\s]*|https?://\S+\.(zip|rar|7z|gz|tgz|tar|bz2|xz|iso|exe|msi|apk|dmg|jar|pdf|docx?|xlsx?|pptx?|epub|mp3|flac|wav|m4a|mp4|mkv|avi|mov|wmv|webm|img|bin|torrent)(\?\S*)?)$",
             RegexOptions.IgnoreCase);
 
         readonly DownloadManager mgr = new DownloadManager();
@@ -82,8 +82,30 @@ namespace SwiftGet
             bool startHidden = args.Any(a => a == "--tray");
             if (startHidden) { WindowState = FormWindowState.Minimized; ShowInTaskbar = false; Opacity = 0; Shown += delegate { Hide(); Opacity = 1; ShowInTaskbar = true; }; }
 
-            string url = args.FirstOrDefault(a => a.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || a.StartsWith("https://", StringComparison.OrdinalIgnoreCase));
+            string url = args.FirstOrDefault(a => IsArgDownloadSource(a));
             if (url != null) Shown += delegate { BeginInvoke(new Action(() => ShowAddDialog(url))); };
+
+            AllowDrop = true;
+            DragEnter += delegate (object s, DragEventArgs e)
+            {
+                if (e.Data.GetDataPresent(DataFormats.FileDrop)) e.Effect = DragDropEffects.Copy;
+            };
+            DragDrop += delegate (object s, DragEventArgs e)
+            {
+                string[] files = e.Data.GetData(DataFormats.FileDrop) as string[];
+                if (files == null) return;
+                var torrents = files.Where(f => f.EndsWith(".torrent", StringComparison.OrdinalIgnoreCase) && File.Exists(f)).ToArray();
+                if (torrents.Length > 0) ShowAddDialog(string.Join(Environment.NewLine, torrents));
+            };
+        }
+
+        static bool IsArgDownloadSource(string a)
+        {
+            if (string.IsNullOrWhiteSpace(a)) return false;
+            return a.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+                   a.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
+                   MagnetLink.IsMagnet(a) ||
+                   (a.EndsWith(".torrent", StringComparison.OrdinalIgnoreCase) && File.Exists(a));
         }
 
         // ------------------------------------------------------------------ construction
@@ -124,6 +146,7 @@ namespace SwiftGet
             menu = new MenuStrip();
             var tasks = new ToolStripMenuItem("Tasks");
             tasks.DropDownItems.Add(Item("Add new download...", delegate { ShowAddDialog(null); }, Keys.Control | Keys.N));
+            tasks.DropDownItems.Add(Item("Add torrent file...", delegate { OpenTorrentFileDialog(); }, Keys.Control | Keys.O));
             tasks.DropDownItems.Add(Item("Browser extension setup...", delegate { ShowBrowserSetup(); }, Keys.None));
             tasks.DropDownItems.Add(new ToolStripSeparator());
             tasks.DropDownItems.Add(Item("Exit", delegate { ExitApp(); }, Keys.None));
@@ -200,6 +223,7 @@ namespace SwiftGet
             foreach (string c in Categories.Names)
                 all.Nodes.Add(new TreeNode(c) { Tag = "cat:" + c, ImageKey = "folder", SelectedImageKey = "folder" });
             tree.Nodes.Add(all);
+            tree.Nodes.Add(new TreeNode("Torrents") { Tag = "torrents", ImageKey = "queue", SelectedImageKey = "queue" });
             tree.Nodes.Add(new TreeNode("Unfinished") { Tag = "unfinished", ImageKey = "unfinished", SelectedImageKey = "unfinished" });
             tree.Nodes.Add(new TreeNode("Finished") { Tag = "finished", ImageKey = "finished", SelectedImageKey = "finished" });
             TreeNode q = new TreeNode("Queues") { Tag = "queue", ImageKey = "queue", SelectedImageKey = "queue" };
@@ -288,6 +312,7 @@ namespace SwiftGet
         bool Matches(DownloadItem it)
         {
             if (filterTag == "all") return true;
+            if (filterTag == "torrents") return it.IsTorrent;
             if (filterTag == "unfinished") return it.Status != DownloadStatus.Complete;
             if (filterTag == "finished") return it.Status == DownloadStatus.Complete;
             if (filterTag == "queue") return it.InQueue && it.Status != DownloadStatus.Complete;
@@ -311,7 +336,7 @@ namespace SwiftGet
             {
                 case DownloadStatus.Complete: st = "Complete"; break;
                 case DownloadStatus.Downloading: st = total > 0 ? pct.ToString("0.0") + "%" : Fmt.Size(done); break;
-                case DownloadStatus.Connecting: st = "Connecting..."; break;
+                case DownloadStatus.Connecting: st = !string.IsNullOrEmpty(it.StatusDetail) ? it.StatusDetail : "Connecting..."; break;
                 case DownloadStatus.Queued: st = "Queued"; break;
                 case DownloadStatus.Error: st = "Error"; break;
                 default: st = total > 0 && done > 0 ? "Stopped (" + pct.ToString("0.0") + "%)" : "Stopped"; break;
@@ -353,7 +378,8 @@ namespace SwiftGet
                     string[] t = RowText(it);
                     for (int c = 0; c < t.Length; c++)
                         if (li.SubItems[c].Text != t[c]) li.SubItems[c].Text = t[c];
-                    string tip = it.Status == DownloadStatus.Error ? it.Error : it.Url;
+                    string tip = it.Status == DownloadStatus.Error ? it.Error :
+                        (it.IsTorrent && !string.IsNullOrEmpty(it.StatusDetail) ? it.StatusDetail + "\n" + it.Url : it.Url);
                     if (li.ToolTipText != tip) li.ToolTipText = tip;
                 }
             }
@@ -370,6 +396,18 @@ namespace SwiftGet
         }
 
         // ------------------------------------------------------------------ actions
+
+        void OpenTorrentFileDialog()
+        {
+            ShowMainWindow();
+            using (var ofd = new OpenFileDialog())
+            {
+                ofd.Filter = "Torrent files (*.torrent)|*.torrent|All files (*.*)|*.*";
+                ofd.Multiselect = true;
+                if (ofd.ShowDialog(this) == DialogResult.OK && ofd.FileNames.Length > 0)
+                    ShowAddDialog(string.Join(Environment.NewLine, ofd.FileNames));
+            }
+        }
 
         void ShowBrowserSetup()
         {
@@ -428,7 +466,7 @@ namespace SwiftGet
             List<DownloadItem> sel = Selected();
             if (sel.Count == 0) return;
             DownloadItem it = sel[0];
-            if (it.Status == DownloadStatus.Complete && File.Exists(it.SavePath)) CompleteForm.Launch(it.SavePath, false);
+            if (it.Status == DownloadStatus.Complete && (File.Exists(it.SavePath) || Directory.Exists(it.SavePath))) CompleteForm.Launch(it.SavePath, false);
             else OpenProgress(it);
         }
 
@@ -438,7 +476,7 @@ namespace SwiftGet
             if (sel.Count == 0) return;
             DownloadItem it = sel[0];
             string p = it.Status == DownloadStatus.Complete ? it.SavePath : it.PartPath;
-            if (!string.IsNullOrEmpty(p) && File.Exists(p)) CompleteForm.Launch(p, true);
+            if (!string.IsNullOrEmpty(p) && (File.Exists(p) || Directory.Exists(p))) CompleteForm.Launch(p, true);
             else if (!string.IsNullOrEmpty(it.SavePath)) { try { Process.Start("explorer.exe", "\"" + Path.GetDirectoryName(it.SavePath) + "\""); } catch { } }
         }
 
@@ -647,7 +685,7 @@ namespace SwiftGet
 
         public static void SendToRunningInstance(string[] args)
         {
-            string url = args.FirstOrDefault(a => a.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || a.StartsWith("https://", StringComparison.OrdinalIgnoreCase));
+            string url = args.FirstOrDefault(a => IsArgDownloadSource(a));
             Ipc.Send(url != null ? "ADD " + url : "SHOW", 3000);
         }
     }

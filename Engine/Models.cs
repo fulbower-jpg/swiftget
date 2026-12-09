@@ -46,9 +46,21 @@ namespace SwiftGet
         public long LastTryTicks { get; set; }
         public List<Segment> Segments { get; set; }
 
+        // Torrent / magnet fields
+        public bool IsTorrent { get; set; }
+        public string InfoHash { get; set; }
+        public long PieceLength { get; set; }
+        public int PieceCount { get; set; }
+        public string TorrentBitfield { get; set; }
+        public string TorrentFilePath { get; set; }
+        public bool IsMultiFile { get; set; }
+
         [ScriptIgnore] public object SegLock { get; set; }
         [ScriptIgnore] public double Speed { get; set; }
         [ScriptIgnore] public long LastBytes { get; set; }
+        [ScriptIgnore] public int ConnectedPeers { get; set; }
+        [ScriptIgnore] public int KnownPeers { get; set; }
+        [ScriptIgnore] public string StatusDetail { get; set; }
 
         public DownloadItem()
         {
@@ -108,6 +120,9 @@ namespace SwiftGet
         public bool MonitorClipboard { get; set; }
         public bool MinimizeToTray { get; set; }
         public bool ShowProgressDialog { get; set; }
+        public int MaxTorrentPeers { get; set; }
+        public int TorrentPort { get; set; }
+        public bool EnableDht { get; set; }
 
         public Settings()
         {
@@ -119,6 +134,9 @@ namespace SwiftGet
             MonitorClipboard = true;
             MinimizeToTray = true;
             ShowProgressDialog = true;
+            MaxTorrentPeers = 40;
+            TorrentPort = 6881;
+            EnableDht = true;
         }
     }
 

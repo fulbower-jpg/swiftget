@@ -2,7 +2,7 @@
 const HOST = 'com.swiftget.host';
 
 const DEFAULT_EXTENSIONS = [
-  'zip','rar','7z','gz','tgz','tar','bz2','xz','iso','img','bin','cab',
+  'zip','rar','7z','gz','tgz','tar','bz2','xz','iso','img','bin','cab','torrent',
   'exe','msi','apk','dmg','jar','deb','rpm','msix','appx',
   'pdf','doc','docx','xls','xlsx','ppt','pptx','epub','mobi',
   'mp3','flac','wav','m4a','aac','ogg','wma',

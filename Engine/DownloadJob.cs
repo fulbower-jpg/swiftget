@@ -22,12 +22,19 @@ namespace SwiftGet
         public FatalException(string msg, Exception inner) : base(msg, inner) { }
     }
 
+    interface IDownloadJob
+    {
+        Task Completion { get; }
+        void Start();
+        void Cancel();
+    }
+
     /// <summary>
     /// Runs one download: probe the server, split the file into segments, run N parallel
     /// connections, split the biggest remaining segment whenever a connection becomes free
     /// (dynamic segmentation), then rename the .part file to the final name.
     /// </summary>
-    class DownloadJob
+    class DownloadJob : IDownloadJob
     {
         const int BufSize = 64 * 1024;
         const long MinSplit = 256 * 1024;   // a segment is only split if it has at least 2x this left

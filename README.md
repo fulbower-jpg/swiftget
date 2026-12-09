@@ -3,6 +3,7 @@
 **A free, open-source download manager for Windows** with a classic IDM-style look, plus a browser extension for Chrome, Edge and Brave.
 
 - **Faster downloads:** up to 32 connections per file. When one connection finishes, it takes half of the biggest remaining piece, so all connections stay busy to the end.
+- **Torrents & magnet links:** open `.torrent` files, `.torrent` URLs, or `magnet:` links (supports HTTP/UDP trackers, Mainline DHT, Peer Exchange, and SHA-1 verification).
 - **Pause and resume:** survives closing the app, crashes and restarts. Dropped connections are retried automatically.
 - **Familiar layout:** toolbar, category tree (Compressed, Documents, Music, Programs, Video), download list, progress window with a live per-connection map.
 - **Queue and limits:** downloads-at-once limit, global speed limiter, "Download later" queue.

@@ -17,7 +17,7 @@ namespace SwiftGet
         readonly object sync = new object();
         readonly object saveLock = new object();
         readonly List<DownloadItem> items = new List<DownloadItem>();
-        readonly Dictionary<string, DownloadJob> jobs = new Dictionary<string, DownloadJob>();
+        readonly Dictionary<string, IDownloadJob> jobs = new Dictionary<string, IDownloadJob>();
         readonly string dataDir;
         readonly string itemsFile;
         readonly string settingsFile;
@@ -29,6 +29,8 @@ namespace SwiftGet
         public Settings Settings { get; private set; }
         public HttpClient Http { get; private set; }
         public SpeedLimiter Limiter { get; private set; }
+        public IPEndPoint[] DhtBootstrapOverride { get; set; }
+        internal string DataDir { get { return dataDir; } }
         public event Action<DownloadItem> Completed;
 
         public DownloadManager() : this(null) { }
@@ -89,6 +91,8 @@ namespace SwiftGet
             Settings.MaxConnections = Math.Max(1, Math.Min(32, Settings.MaxConnections));
             Settings.MaxConcurrent = Math.Max(1, Math.Min(10, Settings.MaxConcurrent));
             Settings.SpeedLimitKBps = Math.Max(0, Settings.SpeedLimitKBps);
+            Settings.MaxTorrentPeers = Math.Max(5, Math.Min(100, Settings.MaxTorrentPeers));
+            Settings.TorrentPort = Math.Max(0, Math.Min(65535, Settings.TorrentPort));
             if (string.IsNullOrWhiteSpace(Settings.DefaultFolder)) Settings.DefaultFolder = new Settings().DefaultFolder;
         }
 
@@ -172,16 +176,67 @@ namespace SwiftGet
                 UserAgent = userAgent,
                 Status = DownloadStatus.Stopped
             };
-            Uri u;
+            it.IsTorrent = TorrentUtil.IsTorrentSource(it.Url);
             string guess = "download";
-            if (Uri.TryCreate(it.Url, UriKind.Absolute, out u))
+
+            if (it.IsTorrent)
             {
-                string last = u.AbsolutePath;
-                int i = last.LastIndexOf('/');
-                if (i >= 0) last = last.Substring(i + 1);
-                try { last = Uri.UnescapeDataString(last); } catch { }
-                if (!string.IsNullOrWhiteSpace(last)) guess = last;
+                if (MagnetLink.IsMagnet(it.Url))
+                {
+                    try
+                    {
+                        MagnetLink ml = MagnetLink.Parse(it.Url);
+                        it.InfoHash = ml.InfoHashHex;
+                        guess = !string.IsNullOrWhiteSpace(ml.DisplayName) ? ml.DisplayName : ("magnet-" + ml.InfoHashHex.Substring(0, 8));
+                    }
+                    catch { guess = "magnet-download"; }
+                }
+                else if (File.Exists(it.Url))
+                {
+                    try
+                    {
+                        byte[] raw = File.ReadAllBytes(it.Url);
+                        TorrentMeta tm = TorrentMeta.ParseTorrentBytes(raw);
+                        string tdir = Path.Combine(dataDir, "torrents");
+                        Directory.CreateDirectory(tdir);
+                        string cached = Path.Combine(tdir, it.Id + ".torrent");
+                        File.WriteAllBytes(cached, raw);
+                        it.TorrentFilePath = cached;
+                        it.InfoHash = tm.InfoHashHex;
+                        it.TotalSize = tm.TotalSize;
+                        it.PieceLength = tm.PieceLength;
+                        it.PieceCount = tm.PieceCount;
+                        it.IsMultiFile = tm.IsMultiFile;
+                        guess = tm.Name;
+                    }
+                    catch
+                    {
+                        guess = Path.GetFileNameWithoutExtension(it.Url);
+                    }
+                }
+                else
+                {
+                    Uri u;
+                    if (Uri.TryCreate(it.Url, UriKind.Absolute, out u))
+                    {
+                        string last = Path.GetFileName(u.AbsolutePath);
+                        if (!string.IsNullOrWhiteSpace(last)) guess = last;
+                    }
+                }
             }
+            else
+            {
+                Uri u;
+                if (Uri.TryCreate(it.Url, UriKind.Absolute, out u))
+                {
+                    string last = u.AbsolutePath;
+                    int i = last.LastIndexOf('/');
+                    if (i >= 0) last = last.Substring(i + 1);
+                    try { last = Uri.UnescapeDataString(last); } catch { }
+                    if (!string.IsNullOrWhiteSpace(last)) guess = last;
+                }
+            }
+
             it.FileName = PathUtil.SafeName(guess);
             lock (sync) { items.Add(it); }
             Save();
@@ -203,7 +258,7 @@ namespace SwiftGet
         {
             lock (sync)
             {
-                DownloadJob job;
+                IDownloadJob job;
                 if (jobs.TryGetValue(it.Id, out job)) job.Cancel();
                 else if (it.Status == DownloadStatus.Queued) it.Status = DownloadStatus.Stopped;
             }
@@ -214,7 +269,7 @@ namespace SwiftGet
         {
             lock (sync)
             {
-                foreach (DownloadJob j in jobs.Values) j.Cancel();
+                foreach (IDownloadJob j in jobs.Values) j.Cancel();
                 foreach (DownloadItem i in items) if (i.Status == DownloadStatus.Queued) i.Status = DownloadStatus.Stopped;
             }
             Save();
@@ -233,7 +288,7 @@ namespace SwiftGet
 
         public async Task RemoveAsync(DownloadItem it, bool deleteFile)
         {
-            DownloadJob job;
+            IDownloadJob job;
             lock (sync) { jobs.TryGetValue(it.Id, out job); }
             if (job != null)
             {
@@ -245,12 +300,21 @@ namespace SwiftGet
             {
                 if (!string.IsNullOrEmpty(it.SavePath))
                 {
-                    if (it.PartPath != null && File.Exists(it.PartPath)) File.Delete(it.PartPath);
-                    if (deleteFile && File.Exists(it.SavePath)) File.Delete(it.SavePath);
+                    DeleteFileOrDir(it.PartPath);
+                    if (deleteFile) DeleteFileOrDir(it.SavePath);
                 }
+                if (!string.IsNullOrEmpty(it.TorrentFilePath) && File.Exists(it.TorrentFilePath))
+                    File.Delete(it.TorrentFilePath);
             }
             catch { }
             Save();
+        }
+
+        static void DeleteFileOrDir(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return;
+            if (File.Exists(path)) File.Delete(path);
+            else if (Directory.Exists(path)) Directory.Delete(path, true);
         }
 
         public void RemoveCompleted()
@@ -265,11 +329,12 @@ namespace SwiftGet
             lock (sync) { if (jobs.ContainsKey(it.Id)) return; }
             try
             {
-                if (it.PartPath != null && File.Exists(it.PartPath)) File.Delete(it.PartPath);
-                if (it.Status == DownloadStatus.Complete && File.Exists(it.SavePath)) File.Delete(it.SavePath);
+                DeleteFileOrDir(it.PartPath);
+                if (it.Status == DownloadStatus.Complete) DeleteFileOrDir(it.SavePath);
             }
             catch { }
             lock (it.SegLock) { it.Segments.Clear(); }
+            it.TorrentBitfield = null;
             it.Probed = false;
             it.TotalSize = -1;
             it.SavePath = null;
@@ -297,7 +362,7 @@ namespace SwiftGet
                 {
                     if (jobs.Count >= Settings.MaxConcurrent) break;
                     if (it.Status != DownloadStatus.Queued || jobs.ContainsKey(it.Id)) continue;
-                    var job = new DownloadJob(this, it);
+                    IDownloadJob job = it.IsTorrent ? (IDownloadJob)new TorrentJob(this, it) : new DownloadJob(this, it);
                     jobs[it.Id] = job;
                     it.Status = DownloadStatus.Connecting;
                     job.Start();

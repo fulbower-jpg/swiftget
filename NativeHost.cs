@@ -70,9 +70,10 @@ namespace SwiftGet
                     case "add":
                         string url = Str(req, "url");
                         Uri u;
-                        if (!Uri.TryCreate(url, UriKind.Absolute, out u) || (u.Scheme != Uri.UriSchemeHttp && u.Scheme != Uri.UriSchemeHttps))
+                        bool isMagnet = MagnetLink.IsMagnet(url);
+                        if (!isMagnet && (!Uri.TryCreate(url, UriKind.Absolute, out u) || (u.Scheme != Uri.UriSchemeHttp && u.Scheme != Uri.UriSchemeHttps)))
                         {
-                            r["ok"] = false; r["error"] = "Not an http(s) link."; break;
+                            r["ok"] = false; r["error"] = "Not an http(s) or magnet link."; break;
                         }
                         if (!EnsureRunning()) { r["ok"] = false; r["error"] = "Could not start SwiftGet."; break; }
                         var msg = new Dictionary<string, object>

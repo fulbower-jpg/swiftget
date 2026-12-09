@@ -49,7 +49,7 @@ namespace SwiftGet
             string ext = Path.GetExtension(fileName);
             string path = Path.Combine(dir, fileName);
             int n = 1;
-            while (File.Exists(path) || File.Exists(path + ".part") || (taken != null && taken(path)))
+            while (File.Exists(path) || Directory.Exists(path) || File.Exists(path + ".part") || Directory.Exists(path + ".part") || (taken != null && taken(path)))
             {
                 path = Path.Combine(dir, name + " (" + n + ")" + ext);
                 n++;

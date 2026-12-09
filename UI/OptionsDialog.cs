@@ -11,8 +11,9 @@ namespace SwiftGet
         readonly Settings s;
         readonly TextBox txtFolder = new TextBox();
         readonly CheckBox chkCat = new CheckBox(), chkClip = new CheckBox(), chkTray = new CheckBox(),
-                          chkDialog = new CheckBox(), chkStartup = new CheckBox();
-        readonly NumericUpDown numConn = new NumericUpDown(), numConc = new NumericUpDown(), numLimit = new NumericUpDown();
+                          chkDialog = new CheckBox(), chkStartup = new CheckBox(), chkDht = new CheckBox();
+        readonly NumericUpDown numConn = new NumericUpDown(), numConc = new NumericUpDown(), numLimit = new NumericUpDown(),
+                               numPeers = new NumericUpDown(), numPort = new NumericUpDown();
 
         public OptionsDialog(Settings settings)
         {
@@ -29,7 +30,8 @@ namespace SwiftGet
             var tabs = new TabControl { Left = 10, Top = 10, Width = 460, Height = 340 };
             var general = new TabPage("General");
             var conn = new TabPage("Connection");
-            tabs.TabPages.Add(general); tabs.TabPages.Add(conn);
+            var tor = new TabPage("Torrents");
+            tabs.TabPages.Add(general); tabs.TabPages.Add(conn); tabs.TabPages.Add(tor);
 
             general.Controls.Add(new Label { Text = "Default download folder:", Left = 14, Top = 16, AutoSize = true });
             txtFolder.SetBounds(14, 38, 340, 24); txtFolder.Text = s.DefaultFolder;
@@ -57,6 +59,15 @@ namespace SwiftGet
             {
                 Left = 14, Top = 150, Width = 420, Height = 60, ForeColor = Color.DimGray,
                 Text = "More connections make most downloads faster, but some servers refuse more than 4-8 per file. The speed limit is shared by all downloads."
+            });
+
+            AddNumber(tor, numPeers, "Max peers per torrent (5-100):", 20, 5, 100, s.MaxTorrentPeers);
+            AddNumber(tor, numPort, "Incoming listening port (0 = outbound only):", 60, 0, 65535, s.TorrentPort);
+            AddCheck(tor, chkDht, "Enable Mainline DHT (required for trackerless magnet links)", 105, s.EnableDht);
+            tor.Controls.Add(new Label
+            {
+                Left = 14, Top = 145, Width = 420, Height = 70, ForeColor = Color.DimGray,
+                Text = "Torrents and magnet links share the global speed limit above. DHT lets SwiftGet find peers even when a magnet link has no working trackers."
             });
 
             var ok = new Button { Text = "OK", Left = 308, Top = 360, Width = 76, Height = 28 };
@@ -90,6 +101,9 @@ namespace SwiftGet
             s.MaxConnections = (int)numConn.Value;
             s.MaxConcurrent = (int)numConc.Value;
             s.SpeedLimitKBps = (int)numLimit.Value;
+            s.MaxTorrentPeers = (int)numPeers.Value;
+            s.TorrentPort = (int)numPort.Value;
+            s.EnableDht = chkDht.Checked;
             SetStartup(chkStartup.Checked);
         }
 

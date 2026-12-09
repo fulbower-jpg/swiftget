@@ -90,6 +90,6 @@ chrome.runtime.onStartup.addListener(buildMenus);
 
 chrome.contextMenus.onClicked.addListener(async (info) => {
   const url = info.linkUrl || info.srcUrl;
-  if (!url || !/^https?:/i.test(url)) return;
+  if (!url || !(/^(https?:|magnet:\?)/i.test(url))) return;
   await sendToSwiftGet(url, info.pageUrl);
 });

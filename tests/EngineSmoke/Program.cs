@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Net;
 using System.Threading;
 using SwiftGet;
 
@@ -32,6 +33,12 @@ namespace SmokeTests
                 Test("same name twice gets (1)", root, server, SameName);
                 Test("pause, restart app, resume", root, server, PauseResume);
             }
+
+            Test("bencode and magnet parsing", root, null, BencodeAndMagnetParsing);
+            Test("single-file .torrent download", root, null, SingleFileTorrent);
+            Test("multi-file .torrent with corrupt piece recovery", root, null, MultiFileTorrentWithCorruptPiece);
+            Test("magnet link via UDP tracker + BEP 9 metadata", root, null, MagnetViaUdpTrackerAndMetadata);
+            Test("magnet link via DHT + pause and resume", root, null, MagnetViaDhtAndPauseResume);
 
             try { Directory.Delete(root, true); } catch { }
             Console.WriteLine();
@@ -222,6 +229,146 @@ namespace SmokeTests
             Check(it2.Status == DownloadStatus.Complete, "resumed and finished (status " + it2.Status + " " + it2.Error + ")");
             Check(ContentIsCorrect(it2.SavePath, size), "every byte is correct after resume");
             m2.Shutdown();
+        }
+
+        // ------------------------------------------------------------------ torrent & magnet tests
+
+        static void BencodeAndMagnetParsing(string dir, TestServer s)
+        {
+            var dict = new System.Collections.Generic.Dictionary<string, object>
+            {
+                { "num", 42L },
+                { "str", "hello" },
+                { "list", new System.Collections.Generic.List<object> { 1L, "two" } }
+            };
+            byte[] enc = Bencode.Encode(dict);
+            var dec = Bencode.AsDict(Bencode.Decode(enc));
+            Check(dec != null && Bencode.GetLong(dec, "num") == 42L && Bencode.GetString(dec, "str") == "hello", "bencode round-trip works");
+
+            string hexHash = "0123456789abcdef0123456789abcdef01234567";
+            MagnetLink mHex = MagnetLink.Parse("magnet:?xt=urn:btih:" + hexHash + "&dn=Test+File&tr=http%3A%2F%2Ft.local%2Fann");
+            Check(mHex.InfoHashHex == hexHash && mHex.DisplayName == "Test File" && mHex.Trackers.Count == 1, "hex magnet parsed");
+
+            // 32-char Base32 hash of 20 zero bytes is all 'A's
+            MagnetLink mB32 = MagnetLink.Parse("magnet:?xt=urn:btih:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
+            Check(mB32.InfoHashHex == "0000000000000000000000000000000000000000", "base32 magnet parsed");
+        }
+
+        static void SingleFileTorrent(string dir, TestServer s)
+        {
+            const long size = 512 * 1024;
+            using (var swarm = new TestTorrentSwarm("ubuntu-test.iso", new[] { size }, null, 65536))
+            {
+                string tPath = Path.Combine(dir, "test.torrent");
+                File.WriteAllBytes(tPath, swarm.TorrentBytes);
+
+                var m = NewManager(dir, 8);
+                m.Settings.EnableDht = false;
+                m.Settings.TorrentPort = 0;
+                DownloadItem it = m.Add(tPath, null, false);
+                Check(it.IsTorrent && it.TotalSize == size, "torrent recognized and pre-parsed");
+                m.Start(it);
+                WaitFor(() => Finished(it), 30);
+
+                Check(it.Status == DownloadStatus.Complete, "single-file torrent finished (status " + it.Status + " " + it.Error + ")");
+                Check(ContentIsCorrect(it.SavePath, size), "every byte is SHA-1 verified and correct");
+                Check(!File.Exists(it.PartPath), ".part file renamed away");
+                m.Shutdown();
+            }
+        }
+
+        static void MultiFileTorrentWithCorruptPiece(string dir, TestServer s)
+        {
+            long[] sizes = { 180000, 220000 };
+            string[] names = { "sub/part1.bin", "part2.bin" };
+            long total = sizes[0] + sizes[1];
+            using (var swarm = new TestTorrentSwarm("BundleFolder", sizes, names, 65536, includeBadPeer: true))
+            {
+                string tPath = Path.Combine(dir, "bundle.torrent");
+                File.WriteAllBytes(tPath, swarm.TorrentBytes);
+
+                var m = NewManager(dir, 8);
+                m.Settings.EnableDht = false;
+                m.Settings.TorrentPort = 0;
+                DownloadItem it = m.Add(tPath, null, false);
+                m.Start(it);
+                WaitFor(() => Finished(it), 30);
+
+                Check(it.Status == DownloadStatus.Complete, "multi-file torrent survived corrupt piece (status " + it.Status + " " + it.Error + ")");
+                string f1 = Path.Combine(it.SavePath, "sub", "part1.bin");
+                string f2 = Path.Combine(it.SavePath, "part2.bin");
+                Check(File.Exists(f1) && File.Exists(f2) && !Directory.Exists(it.PartPath), "multi-file directory structure created and renamed");
+
+                byte[] combined = new byte[total];
+                byte[] b1 = File.ReadAllBytes(f1);
+                byte[] b2 = File.ReadAllBytes(f2);
+                Buffer.BlockCopy(b1, 0, combined, 0, b1.Length);
+                Buffer.BlockCopy(b2, 0, combined, b1.Length, b2.Length);
+                bool bytesOk = combined.Length == total;
+                for (int i = 0; i < combined.Length && bytesOk; i++)
+                    if (combined[i] != TestServer.At(i)) bytesOk = false;
+                Check(bytesOk, "every byte across both files is exact");
+                m.RemoveAsync(it, true).GetAwaiter().GetResult();
+                Check(!Directory.Exists(it.SavePath) && !File.Exists(it.TorrentFilePath), "multi-file torrent and cached .torrent cleaned up on remove");
+                m.Shutdown();
+            }
+        }
+
+        static void MagnetViaUdpTrackerAndMetadata(string dir, TestServer s)
+        {
+            const long size = 320 * 1024;
+            using (var swarm = new TestTorrentSwarm("magnet-udp.zip", new[] { size }, null, 65536, includeBadPeer: false, throttleMsPerBlock: 0, trackerKind: "udp"))
+            {
+                string magnet = "magnet:?xt=urn:btih:" + swarm.Meta.InfoHashHex + "&dn=magnet-udp.zip&tr=" + Uri.EscapeDataString(swarm.UdpTrackerUrl);
+                var m = NewManager(dir, 8);
+                m.Settings.EnableDht = false;
+                m.Settings.TorrentPort = 0;
+                DownloadItem it = m.Add(magnet, null, false);
+                Check(it.IsTorrent && it.InfoHash == swarm.Meta.InfoHashHex, "magnet recognized");
+                m.Start(it);
+                WaitFor(() => Finished(it), 30);
+
+                Check(it.Status == DownloadStatus.Complete, "magnet via UDP tracker + BEP 9 finished (status " + it.Status + " " + it.Error + ")");
+                Check(ContentIsCorrect(it.SavePath, size), "every byte is correct");
+                Check(!string.IsNullOrEmpty(it.TorrentFilePath) && File.Exists(it.TorrentFilePath), "fetched metadata cached as .torrent");
+                m.Shutdown();
+            }
+        }
+
+        static void MagnetViaDhtAndPauseResume(string dir, TestServer s)
+        {
+            const long size = 768 * 1024;
+            using (var swarm = new TestTorrentSwarm("dht-resume.bin", new[] { size }, null, 65536, includeBadPeer: false, throttleMsPerBlock: 25))
+            {
+                string magnet = "magnet:?xt=urn:btih:" + swarm.Meta.InfoHashHex + "&dn=dht-resume.bin";
+                var m = NewManager(dir, 8);
+                m.Settings.EnableDht = true;
+                m.Settings.TorrentPort = 0;
+                m.DhtBootstrapOverride = new[] { new IPEndPoint(IPAddress.Loopback, swarm.DhtPort) };
+
+                DownloadItem it = m.Add(magnet, null, false);
+                m.Start(it);
+                bool progressed = WaitFor(() => it.Probed && !string.IsNullOrEmpty(it.TorrentBitfield) && it.GetDownloaded() >= 131072, 20);
+                Check(progressed, "DHT discovered peer, fetched metadata, and verified >= 2 pieces");
+
+                m.Stop(it);
+                bool stopped = WaitFor(() => it.Status == DownloadStatus.Stopped, 10);
+                Check(stopped, "torrent paused cleanly");
+                m.Shutdown();
+
+                var m2 = new DownloadManager(Path.Combine(dir, "data"));
+                m2.Settings.EnableDht = true;
+                m2.Settings.TorrentPort = 0;
+                m2.DhtBootstrapOverride = new[] { new IPEndPoint(IPAddress.Loopback, swarm.DhtPort) };
+                DownloadItem it2 = m2.GetItems().FirstOrDefault();
+                Check(it2 != null && it2.Probed && !string.IsNullOrEmpty(it2.TorrentBitfield), "verified bitfield and metadata remembered across restart");
+                if (it2 == null) return;
+                m2.Start(it2);
+                WaitFor(() => Finished(it2), 30);
+                Check(it2.Status == DownloadStatus.Complete, "resumed torrent completed (status " + it2.Status + " " + it2.Error + ")");
+                Check(ContentIsCorrect(it2.SavePath, size), "every byte is correct after torrent resume");
+                m2.Shutdown();
+            }
         }
     }
 }
