@@ -47,21 +47,13 @@ function shouldIntercept(item, url, s) {
   if (s.excludedSites.some((d) => d && (host === d || host.endsWith('.' + d)))) return false;
   if (s.minSizeMB > 0 && item.fileSize > 0 && item.fileSize < s.minSizeMB * 1024 * 1024) return false;
 
-  const ext = extOf(item.filename) || extOf(url);
+  const ext = extOf(url) || extOf(item.filename);
   if (ext && s.extensions.includes(ext)) return true;
-  const mime = (item.mime || '').toLowerCase();
-  if (mime === 'application/x-bittorrent') return true;
   if (s.interceptAll) {
+    const mime = (item.mime || '').toLowerCase();
     return !mime.startsWith('text/html');
   }
   return false;
-}
-
-function cancelBrowserDownload(id) {
-  chrome.downloads.cancel(id, () => {
-    void chrome.runtime.lastError;
-    chrome.downloads.erase({ id }, () => void chrome.runtime.lastError);
-  });
 }
 
 chrome.downloads.onCreated.addListener(async (item) => {
@@ -72,52 +64,18 @@ chrome.downloads.onCreated.addListener(async (item) => {
     if (!shouldIntercept(item, url, s)) return;
     handled.add(item.id);
 
-    chrome.downloads.pause(item.id, () => void chrome.runtime.lastError);
     const resp = await sendToSwiftGet(url, item.referrer);
     if (resp.ok) {
-      cancelBrowserDownload(item.id);
-    } else {
-      chrome.downloads.resume(item.id, () => void chrome.runtime.lastError);
-    }
-    // If SwiftGet could not be reached, the browser resumes downloading it.
-  } catch (e) {
-    console.warn('SwiftGet: download hook failed', e);
-  }
-});
-
-async function handleDeterminingFilename(item, suggest) {
-  let suggested = false;
-  const safeSuggest = () => {
-    if (suggested) return;
-    suggested = true;
-    try { suggest(); } catch (e) {}
-  };
-  try {
-    const s = await getSettings();
-    if (!s.enabled || handled.has(item.id)) { safeSuggest(); return; }
-    const url = item.finalUrl || item.url;
-    if (!shouldIntercept(item, url, s)) { safeSuggest(); return; }
-    handled.add(item.id);
-
-    const resp = await sendToSwiftGet(url, item.referrer);
-    if (resp.ok) {
+      // SwiftGet has it: remove the browser's own copy.
       chrome.downloads.cancel(item.id, () => {
         void chrome.runtime.lastError;
         chrome.downloads.erase({ id: item.id }, () => void chrome.runtime.lastError);
-        safeSuggest();
       });
-    } else {
-      safeSuggest();
     }
+    // If SwiftGet could not be reached, the browser simply keeps downloading it.
   } catch (e) {
-    console.warn('SwiftGet: filename hook failed', e);
-    safeSuggest();
+    console.warn('SwiftGet: download hook failed', e);
   }
-}
-
-chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
-  handleDeterminingFilename(item, suggest);
-  return true;
 });
 
 function buildMenus() {
