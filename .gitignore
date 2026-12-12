@@ -1,6 +1,7 @@
+target/
+dist/
 bin/
 obj/
-dist/
 .vs/
 *.user
 *.suo
