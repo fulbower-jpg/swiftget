@@ -1,0 +1,26 @@
+# Builds the app, runs the engine tests, and keeps SwiftGet.exe as a downloadable file
+# (open the run in the "Actions" tab, then look under "Artifacts").
+name: Build and test
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build SwiftGet.exe
+        shell: pwsh
+        run: |
+          cargo build --release
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target\release\SwiftGet.exe dist\SwiftGet.exe
+      - name: Engine smoke tests
+        run: cargo test --test engine_smoke -- --nocapture
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SwiftGet
+          path: dist/SwiftGet.exe
